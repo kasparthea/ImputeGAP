@@ -149,6 +149,15 @@ class TestSplit(unittest.TestCase):
         self.assertEqual(len(train), 9)
         self.assertEqual(len(test), 0)
 
+    def test_fixed_test_samples(self):
+        """A fixed split (e.g. the paper's KDD months) replaces the random one; tr_ratio is then ignored."""
+        train, test = R.split_samples(9, tr_ratio=0.8, seed=0, test_samples=[7, 2])
+        np.testing.assert_array_equal(test, [2, 7])
+        np.testing.assert_array_equal(train, [0, 1, 3, 4, 5, 6, 8])
+        for bad in ([2, 2], [9], [-1], list(range(9))):
+            with self.assertRaises(ValueError):
+                R.split_samples(9, tr_ratio=0.8, seed=0, test_samples=bad)
+
     def test_invalid_ratio(self):
         for tr in (0.0, -0.1, 1.5):
             with self.assertRaises(ValueError):
@@ -229,6 +238,20 @@ class TestLabels(unittest.TestCase):
             R.encode_labels(np.array(["1", "-1", "2", "-1", "1"]), n_samples=5)
         self.assertIn("2", out.getvalue())
         self.assertIn("unlabelled", out.getvalue().lower())
+
+    def test_single_class_without_unlabelled_is_allowed(self):
+        """(a), 2026-12-13: all samples with the same label is the paper's KDD setting ("samples with a same label")."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            codes, n = R.encode_labels(np.array(["1"] * 5), n_samples=5)
+        np.testing.assert_array_equal(codes, [0] * 5)
+        self.assertEqual(n, 1)
+        self.assertIn("same label", out.getvalue())
+
+    def test_single_class_next_to_unlabelled_is_an_error(self):
+        for y in (np.array(["1", "-1", "1"]), np.array(["-1", "-1", "-1"])):
+            with self.assertRaises(ValueError):
+                silent(R.encode_labels, y, n_samples=3)
 
     def test_wrong_length(self):
         with self.assertRaises(ValueError):
@@ -378,6 +401,19 @@ class TestRecovSSGAN(unittest.TestCase):
         recov, details = silent(R.recovSSGAN, self.incomp.copy(), labels=labels, seed=0, verbose=False, **FAST)
         self.assertEqual(details["beta"], 5.0)
         self.assertEqual(details["n_classes"], 2)
+        self.assertFalse(np.isnan(recov).any())
+
+    def test_fixed_test_samples(self):
+        _, details = silent(R.recovSSGAN, self.incomp.copy(), test_samples=[0, 8], seed=0, verbose=False, **FAST)
+        np.testing.assert_array_equal(details["test_idx"], [0, 8])
+        held = held_out_rows([0, 8], FAST["seq_len"], len(self.incomp))
+        np.testing.assert_array_equal(details["test_mask"], np.isnan(self.incomp) & held[:, None])
+
+    def test_single_class_labels_run_the_classifier(self):
+        """The paper's KDD setting: one label for every sample, classifier on (beta 5)."""
+        recov, details = silent(R.recovSSGAN, self.incomp.copy(), labels=np.array(["1"] * 9), seed=0, verbose=False, **FAST)
+        self.assertEqual(details["beta"], 5.0)
+        self.assertEqual(details["n_classes"], 1)
         self.assertFalse(np.isnan(recov).any())
 
     def test_no_labels_no_classifier(self):

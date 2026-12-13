@@ -92,8 +92,27 @@ def slice_batch(batch, ids):
 
 
 # ---------------------------------------------------------------- split and masks
-def split_samples(n, tr_ratio, seed):
-    """Seeded split of the n samples: round(tr_ratio * n) for training, the rest held out (sorted indices)."""
+def split_samples(n, tr_ratio, seed, test_samples=None):
+    """Split the n samples into training and held-out samples (sorted indices).
+
+    Default: a seeded random split, round(tr_ratio * n) samples for training, the rest held out (the paper's protocol
+    for PhysioNet and Activity: random 80/20).
+    test_samples: a fixed split instead, given as the indices of the held-out samples (0 .. n-1, in the order of
+    to_samples). Use it when the evaluation protocol prescribes which samples are held out, which a random split
+    cannot reproduce: e.g. the paper's KDD protocol (Miao et al., AAAI 2021) holds out the months 3, 6, 9 and 12, or
+    a comparison must use exactly the split of an earlier run. tr_ratio is then ignored. Raises ValueError for
+    duplicates, indices outside 0 .. n-1, or a split that leaves no training sample.
+    """
+    if test_samples is not None:
+        test = np.unique(np.asarray(test_samples, dtype=int))
+        if len(test) != len(np.asarray(test_samples).ravel()):
+            raise ValueError("test_samples contains duplicates")
+        if len(test) and (test[0] < 0 or test[-1] >= n):
+            raise ValueError(f"test_samples must be sample indices in [0, {n}), got {test[0]}..{test[-1]}")
+        train = np.setdiff1d(np.arange(n), test)
+        if len(train) < 1:
+            raise ValueError("test_samples leaves no training sample")
+        return train, test
     if not 0 < tr_ratio <= 1:
         raise ValueError(f"tr_ratio must be in (0, 1], got {tr_ratio}")
     n_train = int(round(tr_ratio * n))
@@ -157,6 +176,8 @@ def encode_labels(labels, n_samples):
     -1 (int, float or the string '-1') marks an unlabelled sample (as in scikit-learn's semi-supervised learners).
     Datasets whose real classes include -1 (e.g. ECG200, Wafer, FordA) must be relabelled first:
         y = np.where(y == '-1', '0', y)
+    A single class is allowed when no sample is unlabelled (the paper's KDD data: all samples have the same label);
+    a single class next to -1 samples raises an error, since it usually means a forgotten relabelling.
     """
     y = np.asarray(labels)
     if y.ndim != 1 or len(y) != n_samples:
@@ -165,10 +186,15 @@ def encode_labels(labels, n_samples):
     classes, inverse = np.unique(y[~unl], return_inverse=True)
     if unl.any():
         print(f"(SSGAN) {int(unl.sum())} of {n_samples} samples are unlabelled (label -1).")
-    if len(classes) < 2:
-        raise ValueError(f"SSGAN's classifier needs at least two labelled classes, found {len(classes)}. "
-                         f"If -1 is a real class in your data (e.g. ECG200), relabel it first: "
-                         f"y = np.where(y == '-1', '0', y).")
+        if len(classes) < 2:
+            # one class left next to -1 samples: most likely a real class -1 counted as unlabelled
+            raise ValueError(f"SSGAN's classifier needs at least two labelled classes next to unlabelled (-1) samples, "
+                             f"found {len(classes)}. If -1 is a real class in your data (e.g. ECG200), relabel it "
+                             f"first: y = np.where(y == '-1', '0', y).")
+    elif len(classes) == 1:
+        # every sample has the same label: allowed, as in the paper's KDD setting ("samples with a same label")
+        print(f"(SSGAN) all {n_samples} samples have the same label: the classifier can only learn a constant "
+              f"(the paper's KDD setting).")
     codes = np.full(n_samples, -1, dtype=int)
     codes[~unl] = inverse
     return codes, len(classes)
@@ -189,8 +215,15 @@ def _impute_samples(G, batch, batch_size):
 
 def recovSSGAN(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alpha=5.0, beta="auto", labels=None,
                sample_axis="window", lr=1e-3, dropout=0.5, reminder_rate=0.8, d_steps=5, pretrain=5, tr_ratio=0.8,
-               val_ratio=0.1, self_train_fraction=0.5, seed=42, use_cuda=0, verbose=True):
+               val_ratio=0.1, self_train_fraction=0.5, seed=42, use_cuda=0, verbose=True, test_samples=None):
     """Impute the NaNs of incomp_data with SSGAN. Returns (recov_data, details).
+
+    test_samples: optional, SSGAN only. Indices of the samples to hold out (0 .. n_samples-1, samples as cut by
+        sample_axis: windows of seq_len rows in order, or columns), replacing the random tr_ratio split. For protocols
+        that fix the held-out samples, which the matrix alone cannot express, e.g. the paper's KDD split by calendar
+        months (3, 6, 9, 12), or reusing the split of an earlier run. Held-out samples are never trained on; the NaNs
+        inside them form details["test_mask"]. tr_ratio is ignored, and details["tr_ratio"] reports the effective
+        share of training samples.
 
     details: test_mask (NaNs inside held-out samples, matrix shape), val_mask (V, matrix shape), train_idx, test_idx,
     beta, n_classes, tr_ratio, sample_axis.
@@ -213,13 +246,15 @@ def recovSSGAN(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alp
     codes, n_classes = (None, 2) if labels is None else encode_labels(labels, n)
     beta = resolve_beta(beta, labels)
     alpha = float(alpha)
-    train_idx, test_idx = split_samples(n, tr_ratio, seed)
+    train_idx, test_idx = split_samples(n, tr_ratio, seed, test_samples=test_samples)
+    if test_samples is not None:
+        tr_ratio = len(train_idx) / n          # the effective share, for the log and details
     val = validation_mask(masks, test_idx, val_ratio, seed)
 
     if verbose:
         print(f"\n(IMPUTATION) SSGAN\n\tMatrix: {x.shape[0]}, {x.shape[1]}\n\tsample_axis: {sample_axis}\n\tsamples: {n} x "
               f"{steps} steps x {n_features} features\n\ttraining samples: {len(train_idx)} (tr_ratio {tr_ratio}), "
-              f"held out: {len(test_idx)}\n\tlabels: {'none' if codes is None else f'{n_classes} classes'}\n\t"
+              f"held out: {len(test_idx)}{' (fixed test_samples)' if test_samples is not None else ''}\n\tlabels: {'none' if codes is None else f'{n_classes} classes'}\n\t"
               f"alpha: {alpha}, beta: {beta}\n\tepochs: {epochs}, batch_size: {batch_size}, hidden: {hidden}\n\t"
               f"device: {device}\n")
 
@@ -229,7 +264,9 @@ def recovSSGAN(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alp
     loader = DataLoader(range(len(train_idx)), batch_size=batch_size, shuffle=True,
                         collate_fn=lambda ids: slice_batch(train_batch, torch.tensor(ids, dtype=torch.long)))
     G = core.Generator(n_features=n_features, hidden=hidden).to(device)
-    DC = core.DiscClassifier(n_features=n_features, hidden=hidden, n_classes=n_classes, dropout=dropout).to(device)
+    # at least two outputs: with a single class (the paper's KDD data) a one-output softmax would be constant and give no
+    # signal at all; the paper-following reference uses two outputs and learns to predict the one class
+    DC = core.DiscClassifier(n_features=n_features, hidden=hidden, n_classes=max(2, n_classes), dropout=dropout).to(device)
 
     on_epoch = None
     if verbose:
