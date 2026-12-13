@@ -2236,7 +2236,9 @@ class Imputation:
                     (filled from the task's toml: 1.0 for task="classification", whose datasets bring their own test
                     set; 0.8 otherwise, the paper's split) -> 1.0 for task="classification" -> 0.8.
                     In SSGAN it splits samples, as in GRIN; tr_ratio means something different in each ImputeGAP
-                    algorithm, so its values are not comparable across algorithms.
+                    algorithm, so its values are not comparable across algorithms. It applies only to non-overlapping
+                    samples (sliding_windows=0) and to sample_axis="column": with sliding windows (the default) every
+                    window is trained on, and an explicit tr_ratio other than 1.0 prints a note that it has no effect.
 
 
                     **Algorithm parameters:**
@@ -2321,7 +2323,9 @@ class Imputation:
                     ssgan_imputer.impute(user_def=False, params={"input_data": ts.data, "optimizer": "ray_tune"})  # automl with ray_tune
 
                     recov_data = ssgan_imputer.recov_data
-                    ssgan_imputer.score(ts.data, mask=ssgan_imputer.test_mask)  # the paper's protocol
+                    ssgan_imputer.impute(params={"sliding_windows": 0})  # the paper's non-overlapping samples and 80/20 split
+                    ssgan_imputer.score(ts.data, mask=ssgan_imputer.test_mask)  # the paper's protocol; only with sliding_windows=0
+                    # (with sliding windows test_mask is empty and this score would be NaN; use ssgan_imputer.score(ts.data))
 
 
                 References
@@ -2331,6 +2335,8 @@ class Imputation:
                 from imputegap.algorithms.ssgan import ssgan
                 from imputegap.wrapper.AlgoPython.SSGAN.recovSSGAN import resolve_tr_ratio
 
+                # explicit = given by the caller (argument or the caller's own params), not filled from the toml file
+                explicit = tr_ratio is not None or (params is not None and user_def and params.get("tr_ratio") is not None)
                 if params is not None and user_def:
                     defaults = utils.load_parameters(query="default", algorithm=self.algorithm, verbose=False, task=self.task)
                     params = {**defaults, **params}
@@ -2339,6 +2345,9 @@ class Imputation:
                 params = dict(params)
                 tr_ratio = resolve_tr_ratio(tr_ratio=tr_ratio, params=params, task=self.task)
                 params.pop("tr_ratio", None)
+                sliding = params.get("sample_axis", "window") == "window" and int(params.get("sliding_windows", 1)) > 0
+                if sliding and not explicit:
+                    tr_ratio = None   # the toml's tr_ratio is for non-overlapping samples; no note for a value nobody passed
 
                 self.recov_data, details = ssgan(incomp_data=self.incomp_data, tr_ratio=tr_ratio, logs=self.logs, verbose=self.verbose, use_cuda=self.use_cuda, return_details=True, **params)
                 self.test_mask = details["test_mask"]

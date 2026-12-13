@@ -482,6 +482,29 @@ class TestSlidingWindows(unittest.TestCase):
         observed = ~np.isnan(incomp)
         np.testing.assert_array_equal(recov[observed], incomp[observed])
 
+    def test_explicit_tr_ratio_is_reported_as_ignored(self):
+        _, incomp = synthetic(n_rows=60, n_cols=3, seed=5)
+        sliding = dict(FAST, sliding_windows=1)
+        for kwargs, noted in (({}, False), ({"tr_ratio": 1.0}, False), ({"tr_ratio": 0.8}, True)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                _, details = R.recovSSGAN(incomp.copy(), seed=0, verbose=False, **kwargs, **sliding)
+            self.assertEqual("has no effect" in out.getvalue(), noted, kwargs)
+            self.assertEqual(details["tr_ratio"], 1.0)
+
+    def test_class_notes_only_an_explicit_tr_ratio(self):
+        from imputegap.tools import utils
+        _, incomp = synthetic(n_rows=60, n_cols=3, seed=5)
+        params = {k: v for k, v in FAST.items() if k != "sliding_windows"}       # the default: sliding windows
+        for kwargs, noted in (({}, False), ({"tr_ratio": 0.8}, True)):
+            imputer = silent(utils.config_impute_algorithm, incomp_data=incomp, algorithm="ssgan", verbose=False)
+            imputer.verbose = False
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                imputer.impute(params=dict(params), **kwargs)
+            self.assertEqual("has no effect" in out.getvalue(), noted, kwargs)
+            self.assertFalse(imputer.test_mask.any())
+
     def test_test_samples_need_non_overlapping_samples(self):
         _, incomp = synthetic(n_rows=60, n_cols=3, seed=5)
         with self.assertRaises(ValueError):

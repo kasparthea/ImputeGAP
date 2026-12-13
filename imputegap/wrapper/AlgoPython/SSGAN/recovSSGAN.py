@@ -244,7 +244,7 @@ def _impute_samples(G, batch, batch_size):
 
 
 def recovSSGAN(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alpha=5.0, beta="auto", labels=None,
-               sample_axis="window", lr=1e-3, dropout=0.5, reminder_rate=0.8, d_steps=5, pretrain=5, tr_ratio=0.8,
+               sample_axis="window", lr=1e-3, dropout=0.5, reminder_rate=0.8, d_steps=5, pretrain=5, tr_ratio=None,
                val_ratio=0.1, self_train_fraction=0.5, seed=42, use_cuda=0, verbose=True, test_samples=None,
                sliding_windows=1):
     """Impute the NaNs of incomp_data with SSGAN. Returns (recov_data, details).
@@ -258,12 +258,17 @@ def recovSSGAN(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alp
 
     sliding_windows: with sample_axis="window", the stride between overlapping windows (default 1, as BRITS in
         ImputeGAP: the same data gives far more training windows). All windows are trained on, so there are no
-        held-out samples: tr_ratio and test_samples do not apply, test_mask is empty, and the overlapping predictions
-        are averaged on the way back. sliding_windows=0: non-overlapping samples with the paper's 80/20 split and
-        test_mask. Ignored with sample_axis="column".
+        held-out samples: tr_ratio and test_samples do not apply (an explicit tr_ratio other than 1.0 prints a note,
+        test_samples raises), test_mask is empty, and the overlapping predictions are averaged on the way back.
+        sliding_windows=0: non-overlapping samples with the paper's 80/20 split and test_mask. Ignored with
+        sample_axis="column".
 
-    details: test_mask (NaNs inside held-out samples, matrix shape), val_mask (V, matrix shape), train_idx, test_idx,
-    beta, n_classes, tr_ratio, sample_axis, sliding_windows.
+    tr_ratio: share of training samples with non-overlapping samples or columns; None (default) = 0.8, the paper's
+        split.
+
+    details: test_mask (NaNs inside held-out samples, matrix shape; empty with sliding windows, so scoring with it
+    gives NaN), val_mask (V, matrix shape), train_idx, test_idx, beta, n_classes, tr_ratio, sample_axis,
+    sliding_windows.
     """
     x = np.array(incomp_data, dtype=float)
     if x.ndim != 2:
@@ -292,8 +297,12 @@ def recovSSGAN(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alp
     alpha = float(alpha)
     if stride:
         # like BRITS in ImputeGAP: train on every window, no held-out samples
+        if tr_ratio is not None and float(tr_ratio) != 1.0:
+            print(f"(SSGAN) tr_ratio={tr_ratio} has no effect with sliding windows (sliding_windows={stride}): every "
+                  f"window is trained on and nothing is held out. Pass sliding_windows=0 for the 80/20 split.")
         train_idx, test_idx, tr_ratio = np.arange(n), np.arange(0), 1.0
     else:
+        tr_ratio = 0.8 if tr_ratio is None else tr_ratio
         train_idx, test_idx = split_samples(n, tr_ratio, seed, test_samples=test_samples)
     if test_samples is not None:
         tr_ratio = len(train_idx) / n          # the effective share, for the log and details

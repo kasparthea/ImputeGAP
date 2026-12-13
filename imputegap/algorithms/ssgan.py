@@ -5,7 +5,7 @@ from imputegap.tools import utils
 
 
 def ssgan(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alpha=5.0, beta="auto", labels=None,
-          sample_axis="window", lr=1e-3, dropout=0.5, reminder_rate=0.8, d_steps=5, pretrain=5, tr_ratio=0.8,
+          sample_axis="window", lr=1e-3, dropout=0.5, reminder_rate=0.8, d_steps=5, pretrain=5, tr_ratio=None,
           val_ratio=0.1, self_train_fraction=0.5, seed=42, test_samples=None, sliding_windows=1, logs=True,
           use_cuda=0, verbose=True, return_details=False):
     """
@@ -66,8 +66,9 @@ def ssgan(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alpha=5.
         Classifier pre-training epochs (default 5, as in the paper).
 
     tr_ratio : float, optional
-        Share of samples used for training with sliding_windows=0 (default 0.8, the paper's 80/20 split). The
-        held-out samples are never trained on; the NaNs inside them are returned as test_mask (see return_details).
+        Share of samples used for training with sliding_windows=0 or sample_axis="column" (None = 0.8, the paper's
+        80/20 split). The held-out samples are never trained on; the NaNs inside them are returned as test_mask (see
+        return_details). With sliding windows it has no effect; an explicit value other than 1.0 prints a note.
 
     val_ratio : float, optional
         Share of the observed values of the held-out samples hidden for the validation RMSE in the log (default 0.1).
@@ -93,7 +94,8 @@ def ssgan(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alpha=5.
 
     return_details : bool, optional
         If True, return (recov_data, details) instead of recov_data. details contains test_mask (True = a NaN inside
-        a held-out sample, matrix shape), val_mask, train_idx, test_idx, beta, n_classes, tr_ratio and sample_axis.
+        a held-out sample, matrix shape; empty with sliding windows), val_mask, train_idx, test_idx, beta, n_classes,
+        tr_ratio, sample_axis and sliding_windows.
 
     Returns
     -------
