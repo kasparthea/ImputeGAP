@@ -143,6 +143,7 @@ num_workers = 0
 
 [ssgan]
 seq_len = 24
+sliding_windows = 0  # not used with sample_axis = "column"
 epochs = 30
 batch_size = 64
 hidden = 64

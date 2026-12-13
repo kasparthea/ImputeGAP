@@ -216,6 +216,7 @@ def load_parameters(query: str = "default", algorithm: str = "cdrec", dataset: s
         beta = c['beta']
         return {
             "seq_len": int(c['seq_len']),
+            "sliding_windows": int(c['sliding_windows']),
             "epochs": int(c['epochs']),
             "batch_size": int(c['batch_size']),
             "hidden": int(c['hidden']),
@@ -1307,9 +1308,10 @@ def save_optimization(optimal_params, algorithm="cdrec", dataset="", optimizer="
         }
     elif algorithm == "ssgan":
         # same order as the "ssgan" entry of tools/algorithm_parameters.py and the [ssgan] toml section
-        keys = ["seq_len", "epochs", "batch_size", "hidden", "alpha", "beta", "sample_axis", "lr", "dropout",
-                "reminder_rate", "d_steps", "pretrain", "tr_ratio", "val_ratio", "self_train_fraction", "seed"]
-        ints = {"seq_len", "epochs", "batch_size", "hidden", "d_steps", "pretrain", "seed"}
+        keys = ["seq_len", "sliding_windows", "epochs", "batch_size", "hidden", "alpha", "beta", "sample_axis", "lr",
+                "dropout", "reminder_rate", "d_steps", "pretrain", "tr_ratio", "val_ratio", "self_train_fraction",
+                "seed"]
+        ints = {"seq_len", "sliding_windows", "epochs", "batch_size", "hidden", "d_steps", "pretrain", "seed"}
         params_to_save = {}
         for k, v in zip(keys, optimal_params):
             if k in ints:

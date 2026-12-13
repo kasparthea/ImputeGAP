@@ -143,6 +143,7 @@ num_workers = 0
 
 [ssgan]
 seq_len = 24
+sliding_windows = 1  # overlapping windows, as BRITS; 0 = the paper's non-overlapping samples
 epochs = 30
 batch_size = 64
 hidden = 64

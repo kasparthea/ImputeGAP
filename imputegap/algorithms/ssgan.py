@@ -6,8 +6,8 @@ from imputegap.tools import utils
 
 def ssgan(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alpha=5.0, beta="auto", labels=None,
           sample_axis="window", lr=1e-3, dropout=0.5, reminder_rate=0.8, d_steps=5, pretrain=5, tr_ratio=0.8,
-          val_ratio=0.1, self_train_fraction=0.5, seed=42, test_samples=None, logs=True, use_cuda=0, verbose=True,
-          return_details=False):
+          val_ratio=0.1, self_train_fraction=0.5, seed=42, test_samples=None, sliding_windows=1, logs=True,
+          use_cuda=0, verbose=True, return_details=False):
     """
     Perform imputation using the SSGAN algorithm (semi-supervised generative adversarial network).
 
@@ -18,6 +18,12 @@ def ssgan(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alpha=5.
 
     seq_len : int, optional
         Number of rows per sample with sample_axis="window" (default 24). Ignored with sample_axis="column".
+
+    sliding_windows : int, optional
+        Stride between consecutive windows with sample_axis="window" (default 1, as for BRITS in ImputeGAP). With
+        s >= 1 the windows overlap, every window is trained on (no held-out samples: tr_ratio and test_samples do not
+        apply, test_mask is empty) and the overlapping predictions are averaged. 0: non-overlapping samples with the
+        paper's 80/20 split and test_mask.
 
     epochs : int, optional
         Number of training epochs (default 30, as in the paper).
@@ -60,8 +66,8 @@ def ssgan(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alpha=5.
         Classifier pre-training epochs (default 5, as in the paper).
 
     tr_ratio : float, optional
-        Share of samples used for training (default 0.8, the paper's 80/20 split). The held-out samples are never
-        trained on; the NaNs inside them are returned as test_mask (see return_details).
+        Share of samples used for training with sliding_windows=0 (default 0.8, the paper's 80/20 split). The
+        held-out samples are never trained on; the NaNs inside them are returned as test_mask (see return_details).
 
     val_ratio : float, optional
         Share of the observed values of the held-out samples hidden for the validation RMSE in the log (default 0.1).
@@ -115,7 +121,7 @@ def ssgan(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alpha=5.
                                      lr=lr, dropout=dropout, reminder_rate=reminder_rate, d_steps=d_steps,
                                      pretrain=pretrain, tr_ratio=tr_ratio, val_ratio=val_ratio,
                                      self_train_fraction=self_train_fraction, seed=seed, use_cuda=use_cuda,
-                                     verbose=verbose, test_samples=test_samples)
+                                     verbose=verbose, test_samples=test_samples, sliding_windows=sliding_windows)
 
     end_time = time.time()
     if logs and verbose:

@@ -41,9 +41,9 @@ class TestSSGAN(unittest.TestCase):
         self.assertTrue(abs(metrics["RMSE"] - expected_metrics["RMSE"]) < limit, f"metrics RMSE = {metrics['RMSE']}, expected RMSE = {expected_metrics['RMSE']} ")
         self.assertTrue(abs(metrics["MAE"] - expected_metrics["MAE"]) < limit, f"metrics MAE = {metrics['MAE']}, expected MAE = {expected_metrics['MAE']} ")
 
-        # the paper's protocol: score only the missing values of the held-out samples (test_mask)
+        # the default uses sliding windows (as BRITS): every window is trained on, so nothing is held out and
+        # test_mask is empty; the paper's held-out protocol (sliding_windows=0) is checked in
+        # test_imputation_ssgan_interface.py
         self.assertEqual(algo.test_mask.shape, incomp_data.shape)
-        self.assertTrue(algo.test_mask.any(), "with the default tr_ratio (0.8) some missing values must be held out")
-        self.assertFalse((algo.test_mask & ~np.isnan(incomp_data)).any(), "test_mask may only mark missing values")
-        algo.score(ts.data, mask=algo.test_mask)
-        self.assertTrue(np.isfinite(algo.metrics["RMSE"]))
+        self.assertFalse(algo.test_mask.any(), "sliding windows hold no samples out")
+        self.assertFalse(np.isnan(algo.recov_data).any())

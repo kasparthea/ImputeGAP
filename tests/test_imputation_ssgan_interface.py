@@ -17,7 +17,8 @@ from imputegap.wrapper.AlgoPython.SSGAN import model as M
 from imputegap.wrapper.AlgoPython.SSGAN import recovSSGAN as R
 
 # tiny models so that every end-to-end call takes seconds
-FAST = {"seq_len": 12, "epochs": 1, "batch_size": 8, "hidden": 8, "d_steps": 1, "pretrain": 1}
+# sliding_windows=0: these tests check the paper's samples, split and test_mask; TestSlidingWindows checks the default
+FAST = {"seq_len": 12, "epochs": 1, "batch_size": 8, "hidden": 8, "d_steps": 1, "pretrain": 1, "sliding_windows": 0}
 
 
 def reference_parse_delta(masks):
@@ -438,6 +439,62 @@ class TestRecovSSGAN(unittest.TestCase):
 
 
 # ======================================================================================== ImputeGAP interface
+class TestSlidingWindows(unittest.TestCase):
+    """The default since 2026-12-13, as BRITS in ImputeGAP: overlapping windows, all trained on, averaged back."""
+
+    def test_windows_start_every_stride_rows(self):
+        x = np.arange(20.0).reshape(10, 2)
+        w = R.to_samples(x, seq_len=4, sliding_windows=1)
+        self.assertEqual(w.shape, (7, 4, 2))
+        for i in range(7):
+            np.testing.assert_array_equal(w[i], x[i:i + 4])
+        self.assertEqual(R.to_samples(x, seq_len=4, sliding_windows=2).shape, (4, 4, 2))
+
+    def test_overlapping_values_are_averaged(self):
+        windows = np.zeros((3, 2, 1))
+        windows[:, :, 0] = [[1, 2], [4, 6], [8, 10]]      # rows 0-1, 1-2, 2-3
+        back = R.from_samples(windows, (4, 1), sliding_windows=1)
+        np.testing.assert_allclose(back[:, 0], [1, (2 + 4) / 2, (6 + 8) / 2, 10])
+
+    def test_round_trip(self):
+        full, _ = synthetic(n_rows=50, n_cols=3, seed=4)
+        for stride in (1, 2):
+            back = R.from_samples(R.to_samples(full, seq_len=10, sliding_windows=stride), full.shape, sliding_windows=stride)
+            np.testing.assert_allclose(back, full, rtol=1e-6, atol=1e-6)
+
+    def test_rows_must_be_covered(self):
+        x = np.zeros((10, 2))
+        for seq_len, stride in ((12, 1), (4, 4), (4, -1), (4, 1.5)):
+            with self.assertRaises(ValueError):
+                R.check_sliding_windows(len(x), seq_len, stride)
+        R.check_sliding_windows(len(x), 4, 2)     # (10 - 4) % 2 == 0
+
+    def test_default_trains_on_every_window(self):
+        full, incomp = synthetic(n_rows=60, n_cols=3, seed=5)
+        params = {k: v for k, v in FAST.items() if k != "sliding_windows"}
+        recov, details = silent(R.recovSSGAN, incomp.copy(), seed=0, verbose=False, **params)
+        self.assertEqual(details["sliding_windows"], 1)
+        self.assertEqual(len(details["train_idx"]), 60 - FAST["seq_len"] + 1)
+        self.assertEqual(len(details["test_idx"]), 0)
+        self.assertEqual(details["tr_ratio"], 1.0)
+        self.assertFalse(details["test_mask"].any())
+        self.assertFalse(np.isnan(recov).any())
+        observed = ~np.isnan(incomp)
+        np.testing.assert_array_equal(recov[observed], incomp[observed])
+
+    def test_test_samples_need_non_overlapping_samples(self):
+        _, incomp = synthetic(n_rows=60, n_cols=3, seed=5)
+        with self.assertRaises(ValueError):
+            silent(R.recovSSGAN, incomp.copy(), test_samples=[0], verbose=False, **dict(FAST, sliding_windows=1))
+
+    def test_column_layout_ignores_sliding_windows(self):
+        _, incomp = synthetic(n_rows=30, n_cols=6, seed=6)
+        _, details = silent(R.recovSSGAN, incomp.copy(), sample_axis="column", tr_ratio=0.8, seed=0, verbose=False,
+                            **dict(FAST, sliding_windows=1))
+        self.assertEqual(details["sliding_windows"], 0)
+        self.assertEqual(len(details["train_idx"]) + len(details["test_idx"]), 6)
+
+
 class TestImputeGAPInterface(unittest.TestCase):
 
     def test_registered(self):

@@ -2188,18 +2188,24 @@ class Imputation:
 
             Changes
             -------
-            - Samples: the matrix is cut into non-overlapping windows of seq_len rows (sample_axis="window", default;
-              the columns are the features, a shorter last window is padded and trimmed again), or one sample per
-              column (sample_axis="column", the default of task="classification" for ImputeGAP's classification
-              datasets, one label per series). No sliding windows, so nothing is averaged on the way back.
+            - Samples: as for BRITS in ImputeGAP, the matrix is cut into overlapping sliding windows of seq_len rows
+              (sample_axis="window", sliding_windows=1 by default; the columns are the features), every window is
+              trained on and the overlapping predictions are averaged on the way back (window_truncation /
+              reconstruction_window_based). The paper's datasets have thousands of samples; ImputeGAP's are often
+              short (chlorine: 42 non-overlapping windows of 24 rows), so sliding windows give the model enough
+              training samples. sliding_windows=0 keeps the paper's non-overlapping samples. Or one sample per column
+              (sample_axis="column", the default of task="classification" for ImputeGAP's classification datasets,
+              one label per series).
 
             - Each column is standardised internally (mean/std of its observed values) and transformed back on output.
               Observed values are returned unchanged; only NaNs are filled.
 
-            - The paper's 80/20 protocol: tr_ratio splits the samples (not single values) at random; the model trains
-              only on the training samples, then one final pass imputes all samples. The NaNs inside the held-out
-              samples are exposed as the attribute test_mask, so score(ts.data, mask=imputer.test_mask) gives the
-              paper's protocol and score(ts.data) ImputeGAP's usual one.
+            - The paper's 80/20 protocol, with non-overlapping samples (sliding_windows=0) or sample_axis="column":
+              tr_ratio splits the samples (not single values) at random; the model trains only on the training
+              samples, then one final pass imputes all samples. The NaNs inside the held-out samples are exposed as
+              the attribute test_mask, so score(ts.data, mask=imputer.test_mask) gives the paper's protocol and
+              score(ts.data) ImputeGAP's usual one. With sliding windows there are no held-out samples (as for BRITS):
+              test_mask is empty and score(ts.data) is the score.
 
             - Paper-silent choices (time gaps not given to the discriminator, sigmoid per direction before averaging,
               dropout before the classifier head, classifier pre-training on the untrained generator's imputations,
@@ -2237,6 +2243,10 @@ class Imputation:
 
                         seq_len : int
                             Rows per sample with sample_axis="window" (default 24).
+
+                        sliding_windows : int
+                            Stride between consecutive windows (default 1, as BRITS). 0: non-overlapping samples with
+                            the paper's 80/20 split and test_mask. Ignored with sample_axis="column".
 
                         epochs : int
                             Training epochs (default 30, as in the paper).
@@ -2279,7 +2289,7 @@ class Imputation:
                         seed : int
                             Random seed (default 42).
 
-                        test_samples : array-like, optional (only through params)
+                        test_samples : array-like, optional (only through params, only with sliding_windows=0)
                             Indices of the samples to hold out, replacing the random tr_ratio split, for protocols
                             that fix the held-out samples (e.g. the paper's KDD split by calendar months).
 

@@ -134,8 +134,9 @@ RAYTUNE_PARAMS = {
     },
 
     "ssgan": {
-        # the paper's values, except the two searched ones; same key order as the [ssgan] toml section
+        # the paper's values, except the searched ones; same key order as the [ssgan] toml section
         "seq_len": 24,
+        "sliding_windows": tune.grid_search([0, 1]),  # as BRITS
         "epochs": 30,
         "batch_size": 64,
         "hidden": tune.grid_search([32, 64, 108]),
