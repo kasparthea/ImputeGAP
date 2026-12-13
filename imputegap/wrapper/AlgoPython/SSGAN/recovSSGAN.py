@@ -1,0 +1,263 @@
+# ===============================================================================================================
+# SOURCE: implemented from the paper, not from the authors' released code
+#   Miao, X., Wu, Y., Wang, J., Gao, Y., Mao, X., & Yin, J. (2021). Generative Semi-supervised Learning for
+#   Multivariate Time Series Imputation. Proceedings of the AAAI Conference on Artificial Intelligence, 35(10),
+#   8983-8991. https://ojs.aaai.org/index.php/AAAI/article/view/17086
+#
+# This module connects ImputeGAP's 2D matrix (rows = timestamps, columns = series, NaN = missing) to the model core
+# in model.py: matrix -> samples -> training on the training samples -> final pass on all samples -> matrix.
+# Everything stays in memory (no files).
+# ===============================================================================================================
+import numpy as np
+import torch
+from torch.utils.data import DataLoader
+
+import imputegap.tools.utils as utils_imp
+from imputegap.wrapper.AlgoPython.SSGAN import model as core
+
+SAMPLE_AXES = ("window", "column")
+PAPER_BETA = 5.0
+
+
+# ---------------------------------------------------------------- matrix <-> samples
+def to_samples(matrix, seq_len=24, sample_axis="window"):
+    """Cut the matrix into samples of shape (n_samples, steps, features); NaN = missing.
+
+    "window": non-overlapping windows of seq_len rows, the columns are the features. A last window shorter than
+              seq_len is padded with NaN (missing); from_samples drops the padding again.
+    "column": one sample per column (steps = rows, 1 feature), e.g. ImputeGAP's classification datasets.
+    """
+    x = np.array(matrix, dtype=float)
+    if sample_axis == "window":
+        return np.array(utils_imp.dataset_add_dimensionality(x, seq_length=seq_len, reshapable=True, adding_nans=True,
+                                                             three_dim=True, verbose=False))
+    if sample_axis == "column":
+        return x.T[:, :, None].copy()
+    raise ValueError(f"sample_axis must be one of {SAMPLE_AXES}, got {sample_axis!r}")
+
+
+def from_samples(samples, shape, sample_axis="window"):
+    """Inverse of to_samples: back to a matrix of the given (rows, columns) shape."""
+    if sample_axis == "window":
+        return np.array(utils_imp.dataset_reverse_dimensionality(np.asarray(samples), expected_n=shape[0], verbose=False))
+    if sample_axis == "column":
+        return np.asarray(samples)[:, :, 0].T.copy()
+    raise ValueError(f"sample_axis must be one of {SAMPLE_AXES}, got {sample_axis!r}")
+
+
+# ---------------------------------------------------------------- BRITS-style batches
+def compute_deltas(masks):
+    """Time gaps per sample (BRITS definition, as in the paper's data preparation): 1 at the first step, then
+    1 + previous gap where the value is missing. masks: (n_samples, steps, features)."""
+    masks = np.asarray(masks, dtype=float)
+    d = np.ones_like(masks)
+    for t in range(1, masks.shape[1]):
+        d[:, t] = 1 + (1 - masks[:, t]) * d[:, t - 1]
+    return d
+
+
+def make_batch(values, masks, labels=None, idx=None, device=None):
+    """The batch dict the model core expects (same layout as the paper-following reference's collate).
+
+    values: samples, NaN or anything where masks == 0 (set to 0); masks: 1 = observed.
+    labels: encoded labels (encode_labels), -1 = unlabelled; None = no labels.
+    """
+    masks = np.asarray(masks, dtype=float)
+    vals = np.where(masks > 0, np.nan_to_num(np.asarray(values, dtype=float), nan=0.0), 0.0)
+
+    def tensor(a):
+        return torch.tensor(np.ascontiguousarray(a), dtype=torch.float32, device=device)
+
+    def side(v, m):
+        return {"values": tensor(v), "masks": tensor(m), "deltas": tensor(compute_deltas(m))}
+
+    n = len(masks)
+    if labels is None:
+        lab, labeled = np.zeros(n, dtype=int), np.zeros(n)
+    else:
+        codes = np.asarray(labels, dtype=int)
+        lab, labeled = np.where(codes < 0, 0, codes), (codes >= 0).astype(float)
+    return {"forward": side(vals, masks), "backward": side(vals[:, ::-1], masks[:, ::-1]),
+            "labels": torch.tensor(lab, dtype=torch.long, device=device), "labeled": tensor(labeled),
+            "idx": torch.as_tensor(np.arange(n) if idx is None else idx, dtype=torch.long)}
+
+
+def slice_batch(batch, ids):
+    """Rows `ids` of a batch dict; 'idx' becomes ids (the samples' rows in the epoch's K)."""
+    dev = batch["labels"].device
+    rows = ids.to(dev)
+    return {"forward": {k: v[rows] for k, v in batch["forward"].items()},
+            "backward": {k: v[rows] for k, v in batch["backward"].items()},
+            "labels": batch["labels"][rows], "labeled": batch["labeled"][rows], "idx": ids}
+
+
+# ---------------------------------------------------------------- split and masks
+def split_samples(n, tr_ratio, seed):
+    """Seeded split of the n samples: round(tr_ratio * n) for training, the rest held out (sorted indices)."""
+    if not 0 < tr_ratio <= 1:
+        raise ValueError(f"tr_ratio must be in (0, 1], got {tr_ratio}")
+    n_train = int(round(tr_ratio * n))
+    if n_train < 1:
+        raise ValueError(f"tr_ratio={tr_ratio} leaves no training sample out of {n}")
+    perm = np.random.default_rng(seed).permutation(n)
+    return np.sort(perm[:n_train]), np.sort(perm[n_train:])
+
+
+def validation_mask(masks, held_out, val_ratio, seed):
+    """V: round(val_ratio * observed) observed entries of the held-out samples, hidden only to log a validation
+    RMSE. Its own random stream, drawn once."""
+    masks = np.asarray(masks)
+    v = np.zeros(masks.shape, dtype=bool)
+    held = np.asarray(held_out, dtype=int)
+    if val_ratio <= 0 or len(held) == 0:
+        return v
+    candidates = np.zeros(masks.shape, dtype=bool)
+    candidates[held] = masks[held] > 0
+    flat = np.flatnonzero(candidates)
+    k = int(round(val_ratio * len(flat)))
+    chosen = np.random.default_rng([seed, 1]).choice(flat, size=k, replace=False)
+    v.flat[chosen] = True
+    return v
+
+
+# ---------------------------------------------------------------- parameter rules
+def resolve_tr_ratio(tr_ratio=None, params=None, task="default"):
+    """Order: explicit argument -> params["tr_ratio"] -> 1.0 if task == "classification" (the data brings its own
+    test set) -> 0.8 (the paper's 80/20 split)."""
+    if tr_ratio is not None:
+        return float(tr_ratio)
+    if params and params.get("tr_ratio") is not None:
+        return float(params["tr_ratio"])
+    if task == "classification":
+        return 1.0
+    return 0.8
+
+
+def resolve_beta(beta, labels):
+    """"auto": the paper's 5 with labels, 0 (no classifier) without. Explicit values are kept; beta > 0 needs labels."""
+    if isinstance(beta, str):
+        if beta != "auto":
+            raise ValueError(f"beta must be a number or 'auto', got {beta!r}")
+        return PAPER_BETA if labels is not None else 0.0
+    beta = float(beta)
+    if beta < 0:
+        raise ValueError(f"beta must be >= 0, got {beta}")
+    if beta > 0 and labels is None:
+        raise ValueError("beta > 0 switches the classifier on, which needs labels (params['labels']).")
+    return beta
+
+
+def _is_unlabelled(v):
+    return str(v).strip() in ("-1", "-1.0")
+
+
+def encode_labels(labels, n_samples):
+    """Labels -> (codes 0..n_classes-1, -1 = unlabelled; n_classes).
+
+    -1 (int, float or the string '-1') marks an unlabelled sample (as in scikit-learn's semi-supervised learners).
+    Datasets whose real classes include -1 (e.g. ECG200, Wafer, FordA) must be relabelled first:
+        y = np.where(y == '-1', '0', y)
+    """
+    y = np.asarray(labels)
+    if y.ndim != 1 or len(y) != n_samples:
+        raise ValueError(f"labels: expected one label per sample ({n_samples} samples), got shape {y.shape}.")
+    unl = np.array([_is_unlabelled(v) for v in y], dtype=bool)
+    classes, inverse = np.unique(y[~unl], return_inverse=True)
+    if unl.any():
+        print(f"(SSGAN) {int(unl.sum())} of {n_samples} samples are unlabelled (label -1).")
+    if len(classes) < 2:
+        raise ValueError(f"SSGAN's classifier needs at least two labelled classes, found {len(classes)}. "
+                         f"If -1 is a real class in your data (e.g. ECG200), relabel it first: "
+                         f"y = np.where(y == '-1', '0', y).")
+    codes = np.full(n_samples, -1, dtype=int)
+    codes[~unl] = inverse
+    return codes, len(classes)
+
+
+# ---------------------------------------------------------------- the imputation
+def _impute_samples(G, batch, batch_size):
+    G.eval()
+    out = []
+    with torch.no_grad():
+        for start in range(0, len(batch["labels"]), batch_size):
+            ids = torch.arange(start, min(start + batch_size, len(batch["labels"])))
+            xhat, _ = G(slice_batch(batch, ids))
+            out.append(xhat.cpu().numpy())
+    G.train()
+    return np.concatenate(out).astype(float)
+
+
+def recovSSGAN(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alpha=5.0, beta="auto", labels=None,
+               sample_axis="window", lr=1e-3, dropout=0.5, reminder_rate=0.8, d_steps=5, pretrain=5, tr_ratio=0.8,
+               val_ratio=0.1, self_train_fraction=0.5, seed=42, use_cuda=0, verbose=True):
+    """Impute the NaNs of incomp_data with SSGAN. Returns (recov_data, details).
+
+    details: test_mask (NaNs inside held-out samples, matrix shape), val_mask (V, matrix shape), train_idx, test_idx,
+    beta, n_classes, tr_ratio, sample_axis.
+    """
+    x = np.array(incomp_data, dtype=float)
+    if x.ndim != 2:
+        raise ValueError(f"incomp_data must be a 2D matrix, got shape {x.shape}")
+    if sample_axis not in SAMPLE_AXES:
+        raise ValueError(f"sample_axis must be one of {SAMPLE_AXES}, got {sample_axis!r}")
+    device = torch.device("cuda" if use_cuda else "cpu")
+
+    # per-column standardisation, inverted on output
+    mean = np.nan_to_num(np.nanmean(x, axis=0), nan=0.0) if np.isfinite(x).any() else np.zeros(x.shape[1])
+    std = np.nanstd(x, axis=0) if np.isfinite(x).any() else np.ones(x.shape[1])
+    std = np.where(np.isfinite(std) & (std > 0), std, 1.0)
+    samples = to_samples((x - mean) / std, seq_len=seq_len, sample_axis=sample_axis)
+    masks = (~np.isnan(samples)).astype(float)
+    n, steps, n_features = samples.shape
+
+    codes, n_classes = (None, 2) if labels is None else encode_labels(labels, n)
+    beta = resolve_beta(beta, labels)
+    alpha = float(alpha)
+    train_idx, test_idx = split_samples(n, tr_ratio, seed)
+    val = validation_mask(masks, test_idx, val_ratio, seed)
+
+    if verbose:
+        print(f"\n(IMPUTATION) SSGAN\n\tMatrix: {x.shape[0]}, {x.shape[1]}\n\tsample_axis: {sample_axis}\n\tsamples: {n} x "
+              f"{steps} steps x {n_features} features\n\ttraining samples: {len(train_idx)} (tr_ratio {tr_ratio}), "
+              f"held out: {len(test_idx)}\n\tlabels: {'none' if codes is None else f'{n_classes} classes'}\n\t"
+              f"alpha: {alpha}, beta: {beta}\n\tepochs: {epochs}, batch_size: {batch_size}, hidden: {hidden}\n\t"
+              f"device: {device}\n")
+
+    torch.manual_seed(seed)
+    train_batch = make_batch(samples[train_idx], masks[train_idx],
+                             labels=None if codes is None else codes[train_idx], device=device)
+    loader = DataLoader(range(len(train_idx)), batch_size=batch_size, shuffle=True,
+                        collate_fn=lambda ids: slice_batch(train_batch, torch.tensor(ids, dtype=torch.long)))
+    G = core.Generator(n_features=n_features, hidden=hidden).to(device)
+    DC = core.DiscClassifier(n_features=n_features, hidden=hidden, n_classes=n_classes, dropout=dropout).to(device)
+
+    on_epoch = None
+    if verbose:
+        held_batch = make_batch(samples[test_idx], masks[test_idx] * (1 - val[test_idx]), device=device) if val.any() else None
+
+        def on_epoch(ep, stats):
+            line = f"\tepoch {ep}: L_rec {stats['L_rec']:.4f}, L_D {stats['L_D']:.4f}, L_C {stats['L_C']:.4f}"
+            if held_batch is not None:
+                xhat = _impute_samples(G, held_batch, batch_size)
+                v = val[test_idx]
+                line += f", validation RMSE (normalised) {np.sqrt(np.mean((xhat[v] - samples[test_idx][v]) ** 2)):.4f}"
+            print(line)
+
+    core.train(G, DC, loader, n_samples=len(train_idx), n_steps=steps, epochs=epochs, alpha=alpha, beta=beta, lr=lr,
+               d_steps=d_steps, pretrain=pretrain, reminder_rate=reminder_rate,
+               self_train_fraction=self_train_fraction, on_epoch=on_epoch)
+
+    # final pass: every sample, all of M visible (V included)
+    xhat = _impute_samples(G, make_batch(samples, masks, device=device), batch_size)
+    imputed = from_samples(np.where(masks > 0, samples, xhat), x.shape, sample_axis=sample_axis) * std + mean
+    nan = np.isnan(x)
+    recov = x.copy()
+    recov[nan] = imputed[nan]
+
+    held = np.zeros(samples.shape)
+    held[test_idx] = 1.0
+    details = {"test_mask": (from_samples(held, x.shape, sample_axis=sample_axis) > 0.5) & nan,
+               "val_mask": from_samples(val.astype(float), x.shape, sample_axis=sample_axis) > 0.5,
+               "train_idx": train_idx, "test_idx": test_idx, "beta": beta, "n_classes": n_classes,
+               "tr_ratio": tr_ratio, "sample_axis": sample_axis}
+    return recov, details
