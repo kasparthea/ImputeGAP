@@ -211,6 +211,28 @@ def load_parameters(query: str = "default", algorithm: str = "cdrec", dataset: s
             "num_workers": num_workers,
         }
 
+    elif algorithm == "ssgan":
+        c = config[algorithm]
+        beta = c['beta']
+        return {
+            "seq_len": int(c['seq_len']),
+            "epochs": int(c['epochs']),
+            "batch_size": int(c['batch_size']),
+            "hidden": int(c['hidden']),
+            "alpha": float(c['alpha']),
+            "beta": beta if isinstance(beta, str) else float(beta),   # "auto" or a number
+            "sample_axis": str(c['sample_axis']),
+            "lr": float(c['lr']),
+            "dropout": float(c['dropout']),
+            "reminder_rate": float(c['reminder_rate']),
+            "d_steps": int(c['d_steps']),
+            "pretrain": int(c['pretrain']),
+            "tr_ratio": float(c['tr_ratio']),
+            "val_ratio": float(c['val_ratio']),
+            "self_train_fraction": float(c['self_train_fraction']),
+            "seed": int(c['seed']),
+        }
+
 
     elif algorithm == "mpin":
         window = int(config[algorithm]['window'])
@@ -1089,6 +1111,8 @@ def config_impute_algorithm(incomp_data, algorithm, task="default", use_cuda=0, 
         imputer = Imputation.DeepLearning.DeepMVI(incomp_data)
     elif alg == "brits":
         imputer = Imputation.DeepLearning.BRITS(incomp_data)
+    elif alg == "ssgan":
+        imputer = Imputation.DeepLearning.SSGAN(incomp_data)
     elif alg == "mpin":
         imputer = Imputation.DeepLearning.MPIN(incomp_data)
     elif alg == "pristi":
@@ -1281,6 +1305,19 @@ def save_optimization(optimal_params, algorithm="cdrec", dataset="", optimizer="
             "impute_weight": float(optimal_params[6]),
             "num_workers": int(optimal_params[7])
         }
+    elif algorithm == "ssgan":
+        # same order as the "ssgan" entry of tools/algorithm_parameters.py and the [ssgan] toml section
+        keys = ["seq_len", "epochs", "batch_size", "hidden", "alpha", "beta", "sample_axis", "lr", "dropout",
+                "reminder_rate", "d_steps", "pretrain", "tr_ratio", "val_ratio", "self_train_fraction", "seed"]
+        ints = {"seq_len", "epochs", "batch_size", "hidden", "d_steps", "pretrain", "seed"}
+        params_to_save = {}
+        for k, v in zip(keys, optimal_params):
+            if k in ints:
+                params_to_save[k] = int(v)
+            elif k == "sample_axis" or (k == "beta" and isinstance(v, str)):
+                params_to_save[k] = str(v)
+            else:
+                params_to_save[k] = float(v)
     elif algorithm == "deep_mvi" or algorithm == "deepmvi":
         params_to_save = {
             "max_epoch": int(optimal_params[0]),
@@ -4481,6 +4518,7 @@ def list_of_algorithms():
         "MeanImputeBySeries",
         "MRNN",
         "BRITS",
+        "SSGAN",
         "DeepMVI",
         "MPIN",
         "PRISTI",
@@ -4835,6 +4873,7 @@ def list_of_algorithms_with_families(specify_family=None):
         "Statistics.MeanImputeBySeries",
         "DeepLearning.MRNN",
         "DeepLearning.BRITS",
+        "DeepLearning.SSGAN",
         "DeepLearning.DeepMVI",
         "DeepLearning.MPIN",
         "DeepLearning.PRISTI",

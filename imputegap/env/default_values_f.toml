@@ -141,6 +141,24 @@ hidden_layers = 108
 impute_weight = 0.3
 num_workers = 0
 
+[ssgan]
+seq_len = 24
+epochs = 30
+batch_size = 64
+hidden = 64
+alpha = 5.0
+beta = "auto"             # 5 with labels, 0 without (labels only through params, never here)
+sample_axis = "window"
+lr = 0.001
+dropout = 0.5
+reminder_rate = 0.8
+d_steps = 5
+pretrain = 5
+tr_ratio = 0.8          # the paper's 80/20 split of samples
+val_ratio = 0.1
+self_train_fraction = 0.5
+seed = 42
+
 [deep_mvi]
 max_epoch = 1000
 patience = 2
