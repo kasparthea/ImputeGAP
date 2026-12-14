@@ -21,6 +21,7 @@ OPTI_DICTIONARY = {
 
     "mrnn-hidden_layers": [32, 64, 108, 256, 512],
     "brits-hidden_layers": [32, 64, 108, 256, 512],
+    "ssgan-hidden": [32, 64, 108, 256, 512],
     "deep_mvi-lr": [0.001, 0.01, 0.1],
     "mpin-window": [2, 4, 6, 8, 10],
     "miss_net-n_components": [10, 15, 20, 30],

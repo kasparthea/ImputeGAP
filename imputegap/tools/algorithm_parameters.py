@@ -133,6 +133,27 @@ RAYTUNE_PARAMS = {
         "num_workers": 0
     },
 
+    "ssgan": {
+        # the paper's values, except the searched ones; same key order as the [ssgan] toml section, without tr_ratio
+        # (it has no effect with sliding windows and would print a note in every trial; the toml value applies)
+        "seq_len": 24,
+        "sliding_windows": tune.grid_search([0, 1]),  # as BRITS
+        "epochs": 30,
+        "batch_size": 64,
+        "hidden": tune.grid_search([32, 64, 108]),
+        "alpha": tune.grid_search([1.0, 5.0, 10.0]),
+        "beta": "auto",
+        "sample_axis": "window",
+        "lr": 0.001,
+        "dropout": 0.5,
+        "reminder_rate": 0.8,
+        "d_steps": 5,
+        "pretrain": 5,
+        "val_ratio": 0.1,
+        "self_train_fraction": 0.5,
+        "seed": 42
+    },
+
     "deep_mvi": {
         "max_epoch": 1000,
         "patience": tune.grid_search([2, 5]),  # Number of early stopping patience
