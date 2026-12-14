@@ -557,6 +557,22 @@ class TestImputeGAPInterface(unittest.TestCase):
         silent(imputer.score, full, mask=imputer.test_mask)
         self.assertTrue(np.isfinite(imputer.metrics["RMSE"]))
 
+    def test_class_equals_adapter(self):
+        """The class only forwards parameters: with the paper's protocol (sliding_windows=0, fixed held-out samples,
+        labels) it returns exactly what recovSSGAN returns for the same parameters. recovSSGAN itself is checked
+        against the paper-following reference outside the repository (KDD, PhysioNet, Activity)."""
+        _, incomp = synthetic(n_rows=96, n_cols=4, seed=8)
+        labels = np.array([0, 1, -1, 0, 1, 0, 1, -1])                 # 96 rows / seq_len 12 = 8 windows
+        params = dict(FAST, labels=labels, test_samples=[2, 5], seed=3)
+        imputer = self._imputer(incomp.copy())
+        imputer.use_cuda = 0
+        silent(imputer.impute, params=dict(params))
+        recov, details = silent(R.recovSSGAN, incomp.copy(), use_cuda=0, verbose=False, **params)
+        self.assertEqual(details["beta"], 5)
+        self.assertTrue(details["test_mask"].any())
+        np.testing.assert_array_equal(imputer.recov_data, recov)
+        np.testing.assert_array_equal(imputer.test_mask, details["test_mask"])
+
     def test_classification_task_defaults(self):
         """task="classification": tr_ratio 1.0 (own test set, D4a) and sample_axis "column" (D3a) come from the task,
         also when the caller passes only some params (labels reach SSGAN that way)."""

@@ -47,6 +47,8 @@ jobs:
         python -m pytest ./tests/test_imputation_svt.py
         python -m pytest ./tests/test_imputation_tkcm.py
         python -m pytest ./tests/test_imputation_brits.py
+        python -m pytest ./tests/test_imputation_ssgan.py
+        python -m pytest ./tests/test_imputation_ssgan_interface.py
         python -m pytest ./tests/test_imputation_pristi.py
         python -m pytest ./tests/test_imputation_grin.py
         python -m pytest ./tests/test_imputation_gain.py
