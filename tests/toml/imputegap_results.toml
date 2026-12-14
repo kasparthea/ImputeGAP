@@ -188,6 +188,11 @@ dataset = "chlorine"
 rmse = 0.16
 mae = 0.11
 
+[ssgan]
+dataset = "chlorine"
+rmse = 0.30
+mae = 0.19
+
 [moment]
 dataset = "chlorine"
 rmse = 0.232

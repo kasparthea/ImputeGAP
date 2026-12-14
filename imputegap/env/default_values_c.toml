@@ -141,6 +141,25 @@ hidden_layers = 512      # 108: default  |  512:opti_c
 impute_weight = 0.3
 num_workers = 0
 
+[ssgan]
+seq_len = 24
+sliding_windows = 0  # not used with sample_axis = "column"
+epochs = 30
+batch_size = 64
+hidden = 64
+alpha = 5.0
+beta = "auto"             # 5 with labels, 0 without (labels only through params, never here)
+sample_axis = "column"     # one sample per series, one label per series
+lr = 0.001
+dropout = 0.5
+reminder_rate = 0.8
+d_steps = 5
+pretrain = 5
+tr_ratio = 1.0          # classification datasets bring their own test set
+val_ratio = 0.1
+self_train_fraction = 0.5
+seed = 42
+
 [deep_mvi]
 max_epoch = 1000
 patience = 2

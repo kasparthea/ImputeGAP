@@ -1919,6 +1919,8 @@ class Imputation:
             Imputation method using Multi-directional Recurrent Neural Networks (MRNN).
         BRITS :
             Imputation method using Bidirectional Recurrent Imputation for Time Series.
+        SSGAN :
+            Imputation method using a Semi-Supervised Generative Adversarial Network for multivariate time series.
         DeepMVI :
             Imputation method using Deep Multivariate Imputation.
         MPIN :
@@ -2157,6 +2159,202 @@ class Imputation:
                 params = self._define_parameters_imputers(params=params, user_def=user_def, task=self.task)
 
                 self.recov_data = brits(incomp_data=self.incomp_data, tr_ratio=tr_ratio, logs=self.logs, verbose=self.verbose, use_cuda=self.use_cuda, **params)
+
+                return self
+
+        class SSGAN(BaseImputer):
+            """
+            SSGAN class to impute missing values using a semi-supervised generative adversarial network
+            (Miao et al., AAAI 2021).
+
+            Python implementation, written from the paper. A bidirectional RNN generator imputes; a discriminator
+            judges per entry whether a value was observed, helped by a temporal reminder matrix; a classifier sharing
+            the discriminator's RNN predicts the sample labels and is semi-supervised (self-training on unlabelled
+            samples). The authors' released code is not used: its discriminator and classifier never read the
+            imputed values and send no gradient to the generator.
+
+
+            Methods
+            -------
+            impute(self, user_def=True, params=None, tr_ratio=None):
+                Perform imputation using the SSGAN algorithm.
+
+            Example
+            -------
+            .. code-block:: python
+
+                ssgan.impute(params={"seq_len": 24, "epochs": 30, "batch_size": 64, "hidden": 64, "alpha": 5, "beta": "auto"})
+
+
+            Changes
+            -------
+            - Samples: as for BRITS in ImputeGAP, the matrix is cut into overlapping sliding windows of seq_len rows
+              (sample_axis="window", sliding_windows=1 by default; the columns are the features), every window is
+              trained on and the overlapping predictions are averaged on the way back (window_truncation /
+              reconstruction_window_based). The paper's datasets have thousands of samples; ImputeGAP's are often
+              short (chlorine: 42 non-overlapping windows of 24 rows), so sliding windows give the model enough
+              training samples. sliding_windows=0 keeps the paper's non-overlapping samples. Or one sample per column
+              (sample_axis="column", the default of task="classification" for ImputeGAP's classification datasets,
+              one label per series).
+
+            - Each column is standardised internally (mean/std of its observed values) and transformed back on output.
+              Observed values are returned unchanged; only NaNs are filled.
+
+            - The paper's 80/20 protocol, with non-overlapping samples (sliding_windows=0) or sample_axis="column":
+              tr_ratio splits the samples (not single values) at random; the model trains only on the training
+              samples, then one final pass imputes all samples. The NaNs inside the held-out samples are exposed as
+              the attribute test_mask, so score(ts.data, mask=imputer.test_mask) gives the paper's protocol and
+              score(ts.data) ImputeGAP's usual one. With sliding windows there are no held-out samples (as for BRITS):
+              test_mask is empty and score(ts.data) is the score.
+
+            - Paper-silent choices (time gaps not given to the discriminator, sigmoid per direction before averaging,
+              dropout before the classifier head, classifier pre-training on the untrained generator's imputations,
+              self-training fraction 0.5): see the docstring of imputegap/wrapper/AlgoPython/SSGAN/model.py.
+            """
+            algorithm = "ssgan"
+
+            def impute(self, user_def=True, params=None, tr_ratio=None):
+                """
+                Perform imputation using the SSGAN algorithm.
+
+                Python implementation.
+
+
+                Parameters
+                ----------
+                user_def : bool, optional
+                    Whether to use user-defined or default parameters (default is True).
+
+                params : dict, optional
+                    Parameters of the SSGAN algorithm, if None, the defaults of the task's toml file are loaded.
+                    Unlike other imputers, a partial dict is completed: missing keys are filled from the task's
+                    [ssgan] defaults, keys given by the caller always win. This is how labels reach SSGAN without
+                    losing the task's defaults (e.g. sample_axis="column" and tr_ratio=1.0 for classification).
+
+                tr_ratio: float, optional
+                    Share of samples used for training. Resolution order: this argument -> params["tr_ratio"]
+                    (filled from the task's toml: 1.0 for task="classification", whose datasets bring their own test
+                    set; 0.8 otherwise, the paper's split) -> 1.0 for task="classification" -> 0.8.
+                    In SSGAN it splits samples, as in GRIN; tr_ratio means something different in each ImputeGAP
+                    algorithm, so its values are not comparable across algorithms. It applies only to non-overlapping
+                    samples (sliding_windows=0) and to sample_axis="column": with sliding windows (the default) every
+                    window is trained on, and an explicit tr_ratio other than 1.0 prints a note that it has no effect.
+
+
+                    **Algorithm parameters:**
+
+                        seq_len : int
+                            Rows per sample with sample_axis="window" (default 24).
+
+                        sliding_windows : int
+                            Stride between consecutive windows (default 1, as BRITS). 0: non-overlapping samples with
+                            the paper's 80/20 split and test_mask. Ignored with sample_axis="column". At most seq_len,
+                            and it must divide n_rows - seq_len; fewer than seq_len rows fall back to 0 (with a note).
+
+                        epochs : int
+                            Training epochs (default 30, as in the paper).
+
+                        batch_size : int
+                            Samples per batch (default 64; the paper uses 128 for PhysioNet).
+
+                        hidden : int
+                            Hidden size of the RNNs (default 64, as in the paper).
+
+                        alpha : float
+                            Weight of the adversarial term (default 5, as in the paper).
+
+                        beta : float or "auto"
+                            Weight of the classifier term. "auto": 5 with labels, 0 without. beta > 0 without labels
+                            raises an error.
+
+                        labels : array-like, optional (only through params, never from a toml file)
+                            One label per sample: per window (n_rows - seq_len + 1 with the default sliding windows,
+                            ceil(n_rows / seq_len) with sliding_windows=0) or per column; -1 or '-1' = unlabelled
+                            (the scikit-learn convention). Datasets whose real classes include -1 (e.g. ECG200) must
+                            be relabelled first: y = np.where(y == '-1', '0', y). A single class is allowed when no
+                            sample is unlabelled (the paper's KDD setting); a single class next to -1 samples raises
+                            an error.
+                            Never pass test labels (y_test): impute the test set in a separate call without labels.
+
+                        sample_axis : str
+                            "window" (default; overlapping windows with sliding_windows >= 1, non-overlapping with 0)
+                            or "column" (default of task="classification").
+
+                        lr, dropout, reminder_rate, d_steps, pretrain : float, float, float, int, int
+                            Learning rate (1e-3), dropout before the classifier head (0.5), share of the mask
+                            revealed to the discriminator (0.8), discriminator steps per generator step (5),
+                            classifier pre-training epochs (5).
+
+                        val_ratio : float
+                            Share of the held-out samples' observed values hidden for the validation RMSE in the log
+                            (default 0.1; the final imputation uses them again).
+
+                        self_train_fraction : float
+                            Share of the unlabelled samples per batch that receive pseudo-labels (default 0.5).
+
+                        seed : int
+                            Random seed (default 42).
+
+                        test_samples : array-like, optional (only through params, only with sliding_windows=0)
+                            Indices of the samples to hold out, replacing the random tr_ratio split, for protocols
+                            that fix the held-out samples (e.g. the paper's KDD split by calendar months).
+
+                Returns
+                -------
+                self : SSGAN
+                    The object with `recov_data` and `test_mask` set.
+
+                Notes
+                -----
+                Interface additions of SSGAN (no other ImputeGAP imputer has them): labels, sample_axis, test_samples,
+                beta="auto", the attribute test_mask, the tr_ratio resolution order and the completion of partial
+                params from the task's defaults.
+
+                With utils.prepare_series_by_class(..., imputation_by_class=False, task="classification",
+                params={"labels": y_train}) one model sees all classes, which is the paper's setting. With
+                imputation_by_class=True (the helper's default) SSGAN is called once per class with the same params,
+                so a full label list does not match and raises an error; without labels each call runs without
+                classifier.
+
+                Example
+                -------
+                .. code-block:: python
+
+                    ssgan_imputer = Imputation.DeepLearning.SSGAN(incomp_data)
+
+                    ssgan_imputer.impute()  # default parameters for imputation > or
+                    ssgan_imputer.impute(params={"epochs": 50, "labels": y_train})  # partial params, the rest from the task's defaults > or
+                    ssgan_imputer.impute(user_def=False, params={"input_data": ts.data, "optimizer": "ray_tune"})  # automl with ray_tune
+
+                    recov_data = ssgan_imputer.recov_data
+                    ssgan_imputer.impute(params={"sliding_windows": 0})  # the paper's non-overlapping samples and 80/20 split
+                    ssgan_imputer.score(ts.data, mask=ssgan_imputer.test_mask)  # the paper's protocol; only with sliding_windows=0
+                    # (with sliding windows test_mask is empty and this score would be NaN; use ssgan_imputer.score(ts.data))
+
+
+                References
+                ----------
+                Miao, X., Wu, Y., Wang, J., Gao, Y., Mao, X. & Yin, J. Generative Semi-supervised Learning for Multivariate Time Series Imputation. Proceedings of the AAAI Conference on Artificial Intelligence, 35(10), 8983-8991 (2021). https://ojs.aaai.org/index.php/AAAI/article/view/17086
+                """
+                from imputegap.algorithms.ssgan import ssgan
+                from imputegap.wrapper.AlgoPython.SSGAN.recovSSGAN import resolve_tr_ratio
+
+                # explicit = given by the caller (argument or the caller's own params), not filled from the toml file
+                explicit = tr_ratio is not None or (params is not None and user_def and params.get("tr_ratio") is not None)
+                if params is not None and user_def:
+                    defaults = utils.load_parameters(query="default", algorithm=self.algorithm, verbose=False, task=self.task)
+                    params = {**defaults, **params}
+                else:
+                    params = self._define_parameters_imputers(params=params, user_def=user_def, task=self.task)
+                params = dict(params)
+                tr_ratio = resolve_tr_ratio(tr_ratio=tr_ratio, params=params, task=self.task)
+                params.pop("tr_ratio", None)
+                sliding = params.get("sample_axis", "window") == "window" and int(params.get("sliding_windows", 1)) > 0
+                if sliding and not explicit:
+                    tr_ratio = None   # the toml's tr_ratio is for non-overlapping samples; no note for a value nobody passed
+
+                self.recov_data, details = ssgan(incomp_data=self.incomp_data, tr_ratio=tr_ratio, logs=self.logs, verbose=self.verbose, use_cuda=self.use_cuda, return_details=True, **params)
+                self.test_mask = details["test_mask"]
 
                 return self
 
