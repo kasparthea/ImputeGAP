@@ -2248,7 +2248,8 @@ class Imputation:
 
                         sliding_windows : int
                             Stride between consecutive windows (default 1, as BRITS). 0: non-overlapping samples with
-                            the paper's 80/20 split and test_mask. Ignored with sample_axis="column".
+                            the paper's 80/20 split and test_mask. Ignored with sample_axis="column". At most seq_len,
+                            and it must divide n_rows - seq_len; fewer than seq_len rows fall back to 0 (with a note).
 
                         epochs : int
                             Training epochs (default 30, as in the paper).
@@ -2267,14 +2268,17 @@ class Imputation:
                             raises an error.
 
                         labels : array-like, optional (only through params, never from a toml file)
-                            One label per sample (window or column); -1 or '-1' = unlabelled (the scikit-learn
-                            convention). Datasets whose real classes include -1 (e.g. ECG200) must be relabelled
-                            first: y = np.where(y == '-1', '0', y). A single class is allowed when no sample is
-                            unlabelled (the paper's KDD setting); a single class next to -1 samples raises an error.
+                            One label per sample: per window (n_rows - seq_len + 1 with the default sliding windows,
+                            ceil(n_rows / seq_len) with sliding_windows=0) or per column; -1 or '-1' = unlabelled
+                            (the scikit-learn convention). Datasets whose real classes include -1 (e.g. ECG200) must
+                            be relabelled first: y = np.where(y == '-1', '0', y). A single class is allowed when no
+                            sample is unlabelled (the paper's KDD setting); a single class next to -1 samples raises
+                            an error.
                             Never pass test labels (y_test): impute the test set in a separate call without labels.
 
                         sample_axis : str
-                            "window" (default) or "column" (default of task="classification").
+                            "window" (default; overlapping windows with sliding_windows >= 1, non-overlapping with 0)
+                            or "column" (default of task="classification").
 
                         lr, dropout, reminder_rate, d_steps, pretrain : float, float, float, int, int
                             Learning rate (1e-3), dropout before the classifier head (0.5), share of the mask

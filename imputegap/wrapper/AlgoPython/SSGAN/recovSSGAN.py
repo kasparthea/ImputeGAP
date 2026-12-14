@@ -22,7 +22,8 @@ PAPER_BETA = 5.0
 
 # ---------------------------------------------------------------- matrix <-> samples
 def check_sliding_windows(n_rows, seq_len, sliding_windows):
-    """Sliding windows must cover every row: at least seq_len rows, and (n_rows - seq_len) divisible by the stride."""
+    """Sliding windows must cover every row: at least seq_len rows, a stride of at most seq_len (a larger stride skips
+    the rows between two windows), and (n_rows - seq_len) divisible by the stride."""
     if int(sliding_windows) != sliding_windows or sliding_windows < 0:
         raise ValueError(f"sliding_windows must be an integer >= 0, got {sliding_windows!r}")
     if sliding_windows == 0:
@@ -30,6 +31,9 @@ def check_sliding_windows(n_rows, seq_len, sliding_windows):
     if n_rows < seq_len:
         raise ValueError(f"sliding windows need at least seq_len={seq_len} rows, the matrix has {n_rows}; "
                          f"use a smaller seq_len or sliding_windows=0")
+    if sliding_windows > seq_len:
+        raise ValueError(f"sliding_windows={sliding_windows} is larger than seq_len={seq_len}: the rows between two "
+                         f"windows would be in no window; use a stride of at most seq_len (e.g. 1)")
     if (n_rows - seq_len) % sliding_windows:
         raise ValueError(f"with sliding_windows={sliding_windows} and seq_len={seq_len} the last "
                          f"{(n_rows - seq_len) % sliding_windows} of {n_rows} rows are in no window; use a stride that "
@@ -261,7 +265,8 @@ def recovSSGAN(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alp
         held-out samples: tr_ratio and test_samples do not apply (an explicit tr_ratio other than 1.0 prints a note,
         test_samples raises), test_mask is empty, and the overlapping predictions are averaged on the way back.
         sliding_windows=0: non-overlapping samples with the paper's 80/20 split and test_mask. Ignored with
-        sample_axis="column".
+        sample_axis="column". A matrix with fewer than seq_len rows falls back to sliding_windows=0 (with a note).
+        The stride must be at most seq_len and divide n_rows - seq_len, so that every row is in a window.
 
     tr_ratio: share of training samples with non-overlapping samples or columns; None (default) = 0.8, the paper's
         split.
@@ -283,6 +288,11 @@ def recovSSGAN(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alp
     std = np.where(np.isfinite(std) & (std > 0), std, 1.0)
     stride = 0                                   # sliding windows apply only to the window layout
     if sample_axis == "window":
+        if x.shape[0] < seq_len and int(sliding_windows) == sliding_windows and sliding_windows > 0:
+            print(f"(SSGAN) the matrix has {x.shape[0]} rows, fewer than seq_len={seq_len}, so sliding windows are not "
+                  f"possible: using non-overlapping samples instead (sliding_windows=0, one sample padded to "
+                  f"seq_len rows).")
+            sliding_windows = 0
         check_sliding_windows(x.shape[0], seq_len, sliding_windows)
         stride = int(sliding_windows)
     if stride and test_samples is not None:

@@ -464,7 +464,7 @@ class TestSlidingWindows(unittest.TestCase):
 
     def test_rows_must_be_covered(self):
         x = np.zeros((10, 2))
-        for seq_len, stride in ((12, 1), (4, 4), (4, -1), (4, 1.5)):
+        for seq_len, stride in ((12, 1), (4, 4), (4, -1), (4, 1.5), (2, 4)):    # (2, 4): rows 2-3, 6-9 uncovered
             with self.assertRaises(ValueError):
                 R.check_sliding_windows(len(x), seq_len, stride)
         R.check_sliding_windows(len(x), 4, 2)     # (10 - 4) % 2 == 0
@@ -504,6 +504,17 @@ class TestSlidingWindows(unittest.TestCase):
                 imputer.impute(params=dict(params), **kwargs)
             self.assertEqual("has no effect" in out.getvalue(), noted, kwargs)
             self.assertFalse(imputer.test_mask.any())
+
+    def test_short_matrix_falls_back_to_non_overlapping(self):
+        """Fewer rows than seq_len: no sliding window fits, so one padded non-overlapping sample is used (a note)."""
+        _, incomp = synthetic(n_rows=FAST["seq_len"] - 2, n_cols=3, seed=7)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            recov, details = R.recovSSGAN(incomp.copy(), seed=0, verbose=False, **dict(FAST, sliding_windows=1))
+        self.assertIn("sliding windows are not possible", out.getvalue())
+        self.assertEqual(details["sliding_windows"], 0)
+        self.assertEqual(recov.shape, incomp.shape)
+        self.assertFalse(np.isnan(recov).any())
 
     def test_test_samples_need_non_overlapping_samples(self):
         _, incomp = synthetic(n_rows=60, n_cols=3, seed=5)

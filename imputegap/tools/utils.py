@@ -228,7 +228,7 @@ def load_parameters(query: str = "default", algorithm: str = "cdrec", dataset: s
             "reminder_rate": float(c['reminder_rate']),
             "d_steps": int(c['d_steps']),
             "pretrain": int(c['pretrain']),
-            "tr_ratio": float(c['tr_ratio']),
+            **({"tr_ratio": float(c['tr_ratio'])} if 'tr_ratio' in c else {}),   # optimal files have none
             "val_ratio": float(c['val_ratio']),
             "self_train_fraction": float(c['self_train_fraction']),
             "seed": int(c['seed']),
@@ -1307,10 +1307,9 @@ def save_optimization(optimal_params, algorithm="cdrec", dataset="", optimizer="
             "num_workers": int(optimal_params[7])
         }
     elif algorithm == "ssgan":
-        # same order as the "ssgan" entry of tools/algorithm_parameters.py and the [ssgan] toml section
+        # same order as the "ssgan" entry of tools/algorithm_parameters.py (the [ssgan] toml section without tr_ratio)
         keys = ["seq_len", "sliding_windows", "epochs", "batch_size", "hidden", "alpha", "beta", "sample_axis", "lr",
-                "dropout", "reminder_rate", "d_steps", "pretrain", "tr_ratio", "val_ratio", "self_train_fraction",
-                "seed"]
+                "dropout", "reminder_rate", "d_steps", "pretrain", "val_ratio", "self_train_fraction", "seed"]
         ints = {"seq_len", "sliding_windows", "epochs", "batch_size", "hidden", "d_steps", "pretrain", "seed"}
         params_to_save = {}
         for k, v in zip(keys, optimal_params):

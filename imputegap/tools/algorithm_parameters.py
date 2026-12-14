@@ -134,7 +134,8 @@ RAYTUNE_PARAMS = {
     },
 
     "ssgan": {
-        # the paper's values, except the searched ones; same key order as the [ssgan] toml section
+        # the paper's values, except the searched ones; same key order as the [ssgan] toml section, without tr_ratio
+        # (it has no effect with sliding windows and would print a note in every trial; the toml value applies)
         "seq_len": 24,
         "sliding_windows": tune.grid_search([0, 1]),  # as BRITS
         "epochs": 30,
@@ -148,7 +149,6 @@ RAYTUNE_PARAMS = {
         "reminder_rate": 0.8,
         "d_steps": 5,
         "pretrain": 5,
-        "tr_ratio": 0.8,
         "val_ratio": 0.1,
         "self_train_fraction": 0.5,
         "seed": 42

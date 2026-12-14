@@ -23,7 +23,8 @@ def ssgan(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alpha=5.
         Stride between consecutive windows with sample_axis="window" (default 1, as for BRITS in ImputeGAP). With
         s >= 1 the windows overlap, every window is trained on (no held-out samples: tr_ratio and test_samples do not
         apply, test_mask is empty) and the overlapping predictions are averaged. 0: non-overlapping samples with the
-        paper's 80/20 split and test_mask.
+        paper's 80/20 split and test_mask. s must be at most seq_len and divide n_rows - seq_len; a matrix with fewer
+        than seq_len rows falls back to 0 (with a note).
 
     epochs : int, optional
         Number of training epochs (default 30, as in the paper).
@@ -42,12 +43,15 @@ def ssgan(incomp_data, seq_len=24, epochs=30, batch_size=64, hidden=64, alpha=5.
         given, 0 (no classifier) without labels. beta > 0 without labels raises an error.
 
     labels : array-like, optional
-        One label per sample (window or column, see sample_axis); -1 or '-1' marks an unlabelled sample. Classes whose
-        real label is -1 (e.g. ECG200) must be relabelled first: y = np.where(y == '-1', '0', y). Never pass test
-        labels (y_test). Default None (no classifier).
+        One label per sample (window or column, see sample_axis); -1 or '-1' marks an unlabelled sample. With sliding
+        windows that is one label per window, n_rows - seq_len + 1 labels for stride 1 (window i starts at row
+        i * stride); with sliding_windows=0, ceil(n_rows / seq_len); with sample_axis="column", one per column.
+        Classes whose real label is -1 (e.g. ECG200) must be relabelled first: y = np.where(y == '-1', '0', y). Never
+        pass test labels (y_test). Default None (no classifier).
 
     sample_axis : str, optional
-        "window" (default): non-overlapping windows of seq_len rows are the samples, the columns are the features.
+        "window" (default): windows of seq_len rows are the samples (overlapping with sliding_windows >= 1,
+        non-overlapping with 0), the columns are the features.
         "column": one sample per column (ImputeGAP's classification datasets, one label per series).
 
     lr : float, optional
